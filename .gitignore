@@ -1,0 +1,7 @@
+/bin/
+*.exe
+*.session
+*.db
+*.db-wal
+*.db-shm
+config.json
