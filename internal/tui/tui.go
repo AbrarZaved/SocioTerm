@@ -68,6 +68,11 @@ type Model struct {
 	focus   focusArea
 	flash   string
 
+	// notify, if set, is told about incoming messages for desktop
+	// notifications; termFocused tracks whether the window is in front.
+	notify      func(chatTitle string, m core.Message)
+	termFocused bool
+
 	vp    viewport.Model
 	input textinput.Model
 }
@@ -87,6 +92,8 @@ func New(ctx context.Context, hub *core.Hub) Model {
 		status: make(map[core.Platform]core.StatusEvent),
 		vp:     viewport.New(),
 		input:  in,
+
+		termFocused: true, // until the terminal says otherwise
 	}
 	for _, p := range hub.Platforms() {
 		m.status[p] = core.StatusEvent{Platform: p, Text: "connecting…"}
@@ -94,12 +101,16 @@ func New(ctx context.Context, hub *core.Hub) Model {
 	return m
 }
 
-// Run starts the hub and shows the UI until the user quits.
-func Run(ctx context.Context, hub *core.Hub) error {
+// Run starts the hub and shows the UI until the user quits. notify, if not
+// nil, is called for every incoming message except those in the chat that
+// is open while the window is in front.
+func Run(ctx context.Context, hub *core.Hub, notify func(chatTitle string, m core.Message)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	hub.Start(ctx)
-	_, err := tea.NewProgram(New(ctx, hub), tea.WithContext(ctx)).Run()
+	m := New(ctx, hub)
+	m.notify = notify
+	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	if err != nil && ctx.Err() != nil {
 		return nil
 	}
@@ -163,6 +174,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
+
+	case tea.FocusMsg:
+		m.termFocused = true
+		return m, nil
+
+	case tea.BlurMsg:
+		m.termFocused = false
+		return m, nil
 
 	case eventMsg:
 		cmd := m.handleEvent(msg.ev)
@@ -308,6 +327,13 @@ func (m *Model) handleEvent(ev core.Event) tea.Cmd {
 			if e.Message.Chat == m.open {
 				m.refreshMessages(false)
 			}
+			if m.shouldNotify(e.Message) {
+				title := ""
+				if i := m.index(e.Message.Chat); i >= 0 {
+					title = m.chats[i].Title
+				}
+				m.notify(title, e.Message)
+			}
 		}
 	case core.StatusEvent:
 		m.status[e.Platform] = e
@@ -326,6 +352,15 @@ func (m *Model) handleEvent(ev core.Event) tea.Cmd {
 }
 
 // ---- state helpers ----
+
+// shouldNotify reports whether an incoming message deserves a desktop
+// notification: not one of ours, and not in the chat being read right now.
+func (m *Model) shouldNotify(x core.Message) bool {
+	if m.notify == nil || x.Outgoing {
+		return false
+	}
+	return !(m.termFocused && x.Chat == m.open)
+}
 
 func (m *Model) index(ref core.ChatRef) int {
 	for i, c := range m.chats {
@@ -536,6 +571,7 @@ func fitLines(s string, w, h int) []string {
 func (m Model) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
+	v.ReportFocus = true
 	v.WindowTitle = "SocioTerm"
 	return v
 }

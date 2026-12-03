@@ -81,6 +81,8 @@ func TestUIFlow(t *testing.T) {
 
 	m := New(ctx, hub)
 	m.events = nil // the test reads hub events itself
+	var notified []string
+	m.notify = func(title string, x core.Message) { notified = append(notified, title+"|"+x.Text) }
 	m = update(t, m, tea.WindowSizeMsg{Width: 100, Height: 24})
 
 	// Wait for the mock to come online, as the runtime would.
@@ -147,6 +149,28 @@ func TestUIFlow(t *testing.T) {
 	if c := m.chats[m.index(other)]; c.Unread != 1 {
 		t.Errorf("duplicate counted: unread = %d", c.Unread)
 	}
+	otherTitle := m.chats[m.index(other)].Title
+	if len(notified) != 1 || notified[0] != otherTitle+"|ping" {
+		t.Errorf("want one notification for the other chat, got %v", notified)
+	}
+
+	// Messages in the open chat don't notify while the window is in front,
+	// but do once it's in the background.
+	in := func(id string) tea.Msg {
+		return eventMsg{core.MessageEvent{Message: core.Message{
+			ID: id, Chat: m.open, Sender: title, Text: "here", Time: time.Now(),
+		}}}
+	}
+	m = update(t, m, in("x2"))
+	if len(notified) != 1 {
+		t.Errorf("open chat notified while focused: %v", notified)
+	}
+	m = update(t, m, tea.BlurMsg{})
+	m = update(t, m, in("x3"))
+	if len(notified) != 2 {
+		t.Errorf("open chat not notified in the background: %v", notified)
+	}
+	m = update(t, m, tea.FocusMsg{})
 
 	// Esc returns to the list.
 	m = update(t, m, key("esc"))

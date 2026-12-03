@@ -6,11 +6,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/rs/zerolog"
+	zlog "github.com/rs/zerolog/log"
 
 	"github.com/AbrarZaved/SocioTerm/internal/adapters/messenger"
 	"github.com/AbrarZaved/SocioTerm/internal/adapters/mock"
@@ -18,13 +23,15 @@ import (
 	"github.com/AbrarZaved/SocioTerm/internal/adapters/whatsapp"
 	"github.com/AbrarZaved/SocioTerm/internal/config"
 	"github.com/AbrarZaved/SocioTerm/internal/core"
+	"github.com/AbrarZaved/SocioTerm/internal/notify"
 	"github.com/AbrarZaved/SocioTerm/internal/tui"
 )
 
 const usage = `SocioTerm - your chats, in the terminal
 
 Usage:
-  socioterm [--mock]                       open the chat UI (--mock adds a demo platform)
+  socioterm [--mock] [--no-notify]         open the chat UI (--mock adds a demo platform,
+                                           --no-notify turns off desktop notifications)
   socioterm login telegram                 log in to Telegram with your phone number
   socioterm login whatsapp [--phone +N]    link WhatsApp by QR code (or pairing code with --phone)
   socioterm login messenger                connect Messenger with your facebook.com cookies
@@ -36,6 +43,11 @@ Global flags:
 `
 
 func main() {
+	// Some libraries log to the global loggers no matter what logger they
+	// are given; anything they print would garble the full-screen UI.
+	zlog.Logger = zerolog.Nop()
+	log.SetOutput(io.Discard)
+
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
@@ -48,6 +60,7 @@ func run(args []string) error {
 	fs.Usage = func() { fmt.Fprintf(os.Stderr, usage, def) }
 	home := fs.String("home", "", "data folder")
 	useMock := fs.Bool("mock", false, "add a demo platform")
+	noNotify := fs.Bool("no-notify", false, "no desktop notifications")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -64,7 +77,7 @@ func run(args []string) error {
 
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return runUI(ctx, cfg, *useMock)
+		return runUI(ctx, cfg, *useMock, !*noNotify)
 	}
 	switch rest[0] {
 	case "login", "logout":
@@ -116,7 +129,7 @@ func telegramConfig(cfg config.Config) telegram.Config {
 	}
 }
 
-func runUI(ctx context.Context, cfg config.Config, useMock bool) error {
+func runUI(ctx context.Context, cfg config.Config, useMock, notifications bool) error {
 	var adapters []core.Adapter
 	if tc := telegramConfig(cfg); tc.APIID != 0 && tc.HasSession() {
 		adapters = append(adapters, telegram.New(tc))
@@ -137,7 +150,13 @@ func runUI(ctx context.Context, cfg config.Config, useMock bool) error {
 			"  Connect WhatsApp:    socioterm login whatsapp\n" +
 			"  Connect Messenger:   socioterm login messenger")
 	}
-	return tui.Run(ctx, core.NewHub(adapters...))
+	var onMessage func(string, core.Message)
+	if notifications {
+		n := notify.Desktop()
+		go n.Run(ctx)
+		onMessage = n.Add
+	}
+	return tui.Run(ctx, core.NewHub(adapters...), onMessage)
 }
 
 // ensureTelegramApp asks for the API ID and hash once and saves them.

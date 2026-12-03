@@ -18,6 +18,21 @@ const (
 	Mock      Platform = "mock"
 )
 
+// Name is the platform's display name.
+func (p Platform) Name() string {
+	switch p {
+	case Telegram:
+		return "Telegram"
+	case WhatsApp:
+		return "WhatsApp"
+	case Messenger:
+		return "Messenger"
+	case Mock:
+		return "Demo"
+	}
+	return string(p)
+}
+
 // Short is the two-letter tag shown next to chats in the UI.
 func (p Platform) Short() string {
 	switch p {
