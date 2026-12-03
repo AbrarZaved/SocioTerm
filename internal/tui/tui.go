@@ -26,6 +26,37 @@ const (
 
 type focusArea int
 
+// Chat list categories, shown as tabs above the list.
+type category int
+
+const (
+	catAll category = iota
+	catPeople
+	catGroups
+	catChannels
+	numCategories
+)
+
+var categoryNames = [numCategories][2]string{
+	{"All", "All"},
+	{"People", "Ppl"},
+	{"Groups", "Grp"},
+	{"Channels", "Chan"},
+}
+
+// matches reports whether a chat belongs in a category.
+func (c category) matches(k core.ChatKind) bool {
+	switch c {
+	case catPeople:
+		return k == core.KindPerson
+	case catGroups:
+		return k == core.KindGroup
+	case catChannels:
+		return k == core.KindChannel
+	}
+	return true
+}
+
 const (
 	focusChats focusArea = iota
 	focusInput
@@ -59,10 +90,12 @@ type Model struct {
 	events <-chan core.Event
 
 	w, h    int
-	chats   []core.Chat
-	sel     core.ChatRef // highlighted in the list
-	open    core.ChatRef // shown on the right
-	chatTop int          // first visible row of the chat list
+	chats   []core.Chat   // every chat, newest first
+	cat     category      // tab shown
+	app     core.Platform // "" shows every platform
+	sel     core.ChatRef  // highlighted in the list
+	open    core.ChatRef  // shown on the right
+	chatTop int           // first visible row of the chat list
 	msgs    map[core.ChatRef][]core.Message
 	status  map[core.Platform]core.StatusEvent
 	focus   focusArea
@@ -254,6 +287,14 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "q":
 			return m, tea.Quit
+		case "left", "h":
+			m.setFilter((m.cat+numCategories-1)%numCategories, m.app)
+		case "right", "l":
+			m.setFilter((m.cat+1)%numCategories, m.app)
+		case "1", "2", "3", "4":
+			m.setFilter(category(key[0]-'1'), m.app)
+		case "a":
+			m.setFilter(m.cat, m.nextApp())
 		case "up", "k":
 			m.moveSel(-1)
 		case "down", "j":
@@ -262,7 +303,7 @@ func (m Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.moveSel(-len(m.chats))
 		case "end", "G":
 			m.moveSel(len(m.chats))
-		case "enter", "right", "l":
+		case "enter":
 			return m.openSelected()
 		}
 		return m, nil
@@ -354,12 +395,23 @@ func (m *Model) handleEvent(ev core.Event) tea.Cmd {
 // ---- state helpers ----
 
 // shouldNotify reports whether an incoming message deserves a desktop
-// notification: not one of ours, and not in the chat being read right now.
+// notification: someone else's message in a one-to-one chat that isn't
+// the one being read right now. Groups and channels only update the list.
 func (m *Model) shouldNotify(x core.Message) bool {
 	if m.notify == nil || x.Outgoing {
 		return false
 	}
-	return !(m.termFocused && x.Chat == m.open)
+	if m.termFocused && x.Chat == m.open {
+		return false
+	}
+	kind := x.ChatKind
+	if kind == core.KindUnknown {
+		if i := m.index(x.Chat); i >= 0 {
+			kind = m.chats[i].Kind
+		}
+	}
+	// A chat we know nothing about is most likely a new person writing.
+	return kind == core.KindPerson || kind == core.KindUnknown
 }
 
 func (m *Model) index(ref core.ChatRef) int {
@@ -371,20 +423,73 @@ func (m *Model) index(ref core.ChatRef) int {
 	return -1
 }
 
+// shown reports whether a chat passes the current tab and app filter.
+func (m *Model) shown(c core.Chat) bool {
+	return m.cat.matches(c.Kind) && (m.app == "" || c.Ref.Platform == m.app)
+}
+
+// visible is the chat list as filtered by the tab and app filter.
+func (m *Model) visible() []core.Chat {
+	out := make([]core.Chat, 0, len(m.chats))
+	for _, c := range m.chats {
+		if m.shown(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func visibleIndex(list []core.Chat, ref core.ChatRef) int {
+	for i, c := range list {
+		if c.Ref == ref {
+			return i
+		}
+	}
+	return -1
+}
+
+// setFilter switches tab and app filter, keeping the selection if it is
+// still listed.
+func (m *Model) setFilter(c category, app core.Platform) {
+	m.cat, m.app = c, app
+	m.chatTop = 0
+	list := m.visible()
+	if visibleIndex(list, m.sel) < 0 {
+		m.sel = core.ChatRef{}
+		if len(list) > 0 {
+			m.sel = list[0].Ref
+		}
+	}
+	m.ensureVisible()
+}
+
+// nextApp cycles the app filter: all apps, then each connected one.
+func (m *Model) nextApp() core.Platform {
+	apps := append([]core.Platform{""}, m.hub.Platforms()...)
+	for i, p := range apps {
+		if p == m.app {
+			return apps[(i+1)%len(apps)]
+		}
+	}
+	return ""
+}
+
 func (m *Model) moveSel(d int) {
-	if len(m.chats) == 0 {
+	list := m.visible()
+	if len(list) == 0 {
 		return
 	}
-	i := m.index(m.sel) + d
-	i = max(0, min(i, len(m.chats)-1))
-	m.sel = m.chats[i].Ref
+	i := visibleIndex(list, m.sel) + d
+	i = max(0, min(i, len(list)-1))
+	m.sel = list[i].Ref
 	m.ensureVisible()
 }
 
 func (m *Model) listRows() int { return max(1, m.h-2) } // minus header and status bar
 
 func (m *Model) ensureVisible() {
-	i := m.index(m.sel)
+	list := m.visible()
+	i := visibleIndex(list, m.sel)
 	if i < 0 {
 		return
 	}
@@ -395,7 +500,7 @@ func (m *Model) ensureVisible() {
 	if i >= m.chatTop+rows {
 		m.chatTop = i - rows + 1
 	}
-	m.chatTop = max(0, min(m.chatTop, max(0, len(m.chats)-rows)))
+	m.chatTop = max(0, min(m.chatTop, max(0, len(list)-rows)))
 }
 
 func (m *Model) sortChats() {
@@ -420,8 +525,8 @@ func (m *Model) mergeChats(p core.Platform, fresh []core.Chat) {
 	}
 	m.chats = kept
 	m.sortChats()
-	if m.index(m.sel) < 0 && len(m.chats) > 0 {
-		m.sel = m.chats[0].Ref
+	if list := m.visible(); visibleIndex(list, m.sel) < 0 && len(list) > 0 {
+		m.sel = list[0].Ref
 	}
 	m.ensureVisible()
 }
@@ -451,7 +556,7 @@ func (m *Model) touchChat(x core.Message) {
 		if x.Outgoing {
 			title = x.Chat.ID
 		}
-		m.chats = append(m.chats, core.Chat{Ref: x.Chat, Title: title})
+		m.chats = append(m.chats, core.Chat{Ref: x.Chat, Kind: x.ChatKind, Title: title})
 		i = len(m.chats) - 1
 	}
 	c := &m.chats[i]
@@ -462,7 +567,7 @@ func (m *Model) touchChat(x core.Message) {
 		c.Unread++
 	}
 	m.sortChats()
-	if m.sel == (core.ChatRef{}) {
+	if m.sel == (core.ChatRef{}) && m.shown(m.chats[m.index(x.Chat)]) {
 		m.sel = x.Chat
 	}
 	m.ensureVisible()
@@ -597,18 +702,58 @@ func (m Model) render() string {
 	return b.String()
 }
 
-func (m Model) renderList(w, h int) []string {
-	head := bold.Render(" Chats")
-	if m.focus == focusChats {
-		head += faint.Render("  ↑↓ enter")
+// renderTabs draws the category tabs, marking those with unread chats,
+// after the app filter's tag when one is set.
+func (m Model) renderTabs(w int) string {
+	unread := [numCategories]bool{}
+	for _, c := range m.chats {
+		if c.Unread == 0 || (m.app != "" && c.Ref.Platform != m.app) {
+			continue
+		}
+		for cat := category(0); cat < numCategories; cat++ {
+			if cat.matches(c.Kind) {
+				unread[cat] = true
+			}
+		}
 	}
-	lines := []string{fit(head, w)}
-	if len(m.chats) == 0 {
+	build := func(short int) string {
+		s := ""
+		if m.app != "" {
+			s += " " + tag(m.app)
+		}
+		for cat := category(0); cat < numCategories; cat++ {
+			name := categoryNames[cat][short]
+			if unread[cat] {
+				name += unreadSt.Render("•")
+			}
+			if cat == m.cat {
+				name = selected.Render(" " + ansi.Strip(name) + " ")
+			} else {
+				name = faint.Render(" " + name + " ")
+			}
+			s += name
+		}
+		return s
+	}
+	s := build(0)
+	if lipgloss.Width(s) > w {
+		s = build(1)
+	}
+	return s
+}
+
+func (m Model) renderList(w, h int) []string {
+	lines := []string{fit(m.renderTabs(w), w)}
+	list := m.visible()
+	switch {
+	case len(m.chats) == 0:
 		lines = append(lines, fit(faint.Render(" (no chats yet)"), w))
+	case len(list) == 0:
+		lines = append(lines, fit(faint.Render(" (no chats here)"), w))
 	}
 	rows := h - 1
-	for i := m.chatTop; i < len(m.chats) && i < m.chatTop+rows; i++ {
-		c := m.chats[i]
+	for i := m.chatTop; i < len(list) && i < m.chatTop+rows; i++ {
+		c := list[i]
 		badge := ""
 		if c.Unread > 0 {
 			badge = " " + unreadSt.Render(fmt.Sprintf("(%d)", c.Unread))
@@ -638,6 +783,8 @@ func (m Model) renderRight(w, h int) []string {
 			"",
 			" ↑/↓ or j/k   pick a chat",
 			" enter        open it",
+			" ←/→ or 1-4   All · People · Groups · Channels",
+			" a            show one app only (again: next app)",
 			" tab / esc    switch between list and input",
 			" pgup/pgdown  scroll messages",
 			" ctrl+r       reload chats",
@@ -674,7 +821,7 @@ func (m Model) renderStatus() string {
 	if m.flash != "" {
 		s += "  " + errStyle.Render(m.flash)
 	} else {
-		s += "  " + faint.Render("tab switch · ctrl+r reload · ctrl+c quit")
+		s += "  " + faint.Render("←→ type · a app · tab switch · ctrl+c quit")
 	}
 	return fit(s, m.w)
 }

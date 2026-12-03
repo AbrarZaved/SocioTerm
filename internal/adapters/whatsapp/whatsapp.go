@@ -214,6 +214,15 @@ func (a *Adapter) chatKey(ctx context.Context, jid types.JID) string {
 	return jid.String()
 }
 
+// chatKind tells groups from people by the chat ID. Channels (newsletters)
+// and status broadcasts are not shown at all.
+func chatKind(id string) core.ChatKind {
+	if strings.HasSuffix(id, "@"+types.GroupServer) {
+		return core.KindGroup
+	}
+	return core.KindPerson
+}
+
 func (a *Adapter) isSelf(jid types.JID) bool {
 	id := a.client.Store.ID
 	return id != nil && jid.User == id.User && jid.Server == types.DefaultUserServer
@@ -272,6 +281,7 @@ func (a *Adapter) onMessage(ctx context.Context, v *events.Message, live bool) {
 	m := core.Message{
 		ID:       v.Info.ID,
 		Chat:     core.ChatRef{Platform: core.WhatsApp, ID: key},
+		ChatKind: chatKind(key),
 		Text:     text,
 		Time:     v.Info.Timestamp,
 		Outgoing: v.Info.IsFromMe,
@@ -406,6 +416,7 @@ func (a *Adapter) Chats(ctx context.Context, limit int) ([]core.Chat, error) {
 		}
 		out = append(out, core.Chat{
 			Ref:      core.ChatRef{Platform: core.WhatsApp, ID: r.ID},
+			Kind:     chatKind(r.ID),
 			Title:    name,
 			LastText: r.LastText,
 			LastTime: r.LastTime,

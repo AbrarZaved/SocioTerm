@@ -58,9 +58,20 @@ type ChatRef struct {
 	ID       string // platform-specific, opaque to everything but the adapter
 }
 
+// ChatKind says what sort of conversation a chat is.
+type ChatKind int
+
+const (
+	KindUnknown ChatKind = iota
+	KindPerson           // one-to-one
+	KindGroup            // several people who can all write
+	KindChannel          // broadcast: only admins write
+)
+
 // Chat is one conversation in the chat list.
 type Chat struct {
 	Ref      ChatRef
+	Kind     ChatKind
 	Title    string
 	LastText string
 	LastTime time.Time
@@ -71,6 +82,7 @@ type Chat struct {
 type Message struct {
 	ID       string // unique within its chat
 	Chat     ChatRef
+	ChatKind ChatKind // set on live messages so the UI can decide on notifications
 	Sender   string
 	Text     string
 	Time     time.Time

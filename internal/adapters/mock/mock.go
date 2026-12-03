@@ -30,6 +30,7 @@ type Adapter struct {
 
 type chat struct {
 	id      string
+	kind    core.ChatKind
 	title   string
 	contact string
 	msgs    []core.Message
@@ -57,7 +58,10 @@ func New() *Adapter {
 			[]string{"Ok dear", "Don't forget your jacket", "❤️"}},
 	}
 	for i, s := range seed {
-		c := &chat{id: s.id, title: s.title, contact: s.contact, replies: s.replies}
+		c := &chat{id: s.id, kind: core.KindPerson, title: s.title, contact: s.contact, replies: s.replies}
+		if s.contact != s.title {
+			c.kind = core.KindGroup
+		}
 		base := now.Add(-time.Duration(len(seed)-i) * time.Hour)
 		for j, text := range s.history {
 			out := j%2 == 1
@@ -79,6 +83,7 @@ func (a *Adapter) newMsg(c *chat, sender, text string, out bool, t time.Time) co
 	return core.Message{
 		ID:       fmt.Sprint(a.nextID),
 		Chat:     core.ChatRef{Platform: core.Mock, ID: c.id},
+		ChatKind: c.kind,
 		Sender:   sender,
 		Text:     text,
 		Time:     t,
@@ -141,7 +146,7 @@ func (a *Adapter) Chats(ctx context.Context, limit int) ([]core.Chat, error) {
 	defer a.mu.Unlock()
 	var out []core.Chat
 	for _, c := range a.chats {
-		ch := core.Chat{Ref: core.ChatRef{Platform: core.Mock, ID: c.id}, Title: c.title, Unread: c.unread}
+		ch := core.Chat{Ref: core.ChatRef{Platform: core.Mock, ID: c.id}, Kind: c.kind, Title: c.title, Unread: c.unread}
 		if n := len(c.msgs); n > 0 {
 			ch.LastText, ch.LastTime = c.msgs[n-1].Text, c.msgs[n-1].Time
 		}

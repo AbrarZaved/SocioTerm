@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +64,8 @@ func key(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyDown}
 	case "esc":
 		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "right":
+		return tea.KeyPressMsg{Code: tea.KeyRight}
 	}
 	r := []rune(s)[0]
 	return tea.KeyPressMsg{Code: r, Text: s}
@@ -95,7 +99,7 @@ func TestUIFlow(t *testing.T) {
 	}
 
 	out := screen(m)
-	for _, want := range []string{"Chats", "Alice", "Dev Team", "Mom", "MK ● online", "Welcome to SocioTerm"} {
+	for _, want := range []string{"All", "People", "Groups", "Channels", "Alice", "Dev Team", "Mom", "MK ● online", "Welcome to SocioTerm"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("screen missing %q:\n%s", want, out)
 		}
@@ -137,14 +141,14 @@ func TestUIFlow(t *testing.T) {
 	// An incoming message in another chat raises its unread count.
 	other := m.chats[1].Ref
 	m = update(t, m, eventMsg{core.MessageEvent{Message: core.Message{
-		ID: "x1", Chat: other, Sender: "Someone", Text: "ping", Time: time.Now(),
+		ID: "x1", Chat: other, ChatKind: core.KindPerson, Sender: "Someone", Text: "ping", Time: time.Now(),
 	}}})
 	if c := m.chats[m.index(other)]; c.Unread != 1 {
 		t.Errorf("unread = %d, want 1", c.Unread)
 	}
 	// The same message again (e.g. echoed by the server) is ignored.
 	m = update(t, m, eventMsg{core.MessageEvent{Message: core.Message{
-		ID: "x1", Chat: other, Sender: "Someone", Text: "ping", Time: time.Now(),
+		ID: "x1", Chat: other, ChatKind: core.KindPerson, Sender: "Someone", Text: "ping", Time: time.Now(),
 	}}})
 	if c := m.chats[m.index(other)]; c.Unread != 1 {
 		t.Errorf("duplicate counted: unread = %d", c.Unread)
@@ -158,7 +162,7 @@ func TestUIFlow(t *testing.T) {
 	// but do once it's in the background.
 	in := func(id string) tea.Msg {
 		return eventMsg{core.MessageEvent{Message: core.Message{
-			ID: id, Chat: m.open, Sender: title, Text: "here", Time: time.Now(),
+			ID: id, Chat: m.open, ChatKind: core.KindPerson, Sender: title, Text: "here", Time: time.Now(),
 		}}}
 	}
 	m = update(t, m, in("x2"))
@@ -172,9 +176,66 @@ func TestUIFlow(t *testing.T) {
 	}
 	m = update(t, m, tea.FocusMsg{})
 
+	// Group and channel messages update the list but don't notify.
+	for i, k := range []core.ChatKind{core.KindGroup, core.KindChannel} {
+		m = update(t, m, eventMsg{core.MessageEvent{Message: core.Message{
+			ID: fmt.Sprint("g", i), Chat: other, ChatKind: k, Sender: "Someone", Text: "busy", Time: time.Now(),
+		}}})
+	}
+	if len(notified) != 2 {
+		t.Errorf("group or channel message notified: %v", notified)
+	}
+
 	// Esc returns to the list.
 	m = update(t, m, key("esc"))
 	if m.focus != focusChats {
 		t.Error("esc should focus the chat list")
+	}
+
+	// The tabs filter by chat type: the demo has two people and a group.
+	titles := func() []string {
+		var out []string
+		for _, c := range m.visible() {
+			out = append(out, c.Title)
+		}
+		sort.Strings(out)
+		return out
+	}
+	m = update(t, m, key("2"))
+	if got := titles(); fmt.Sprint(got) != "[Alice Mom]" {
+		t.Errorf("People tab = %v", got)
+	}
+	m = update(t, m, key("right"))
+	if got := titles(); fmt.Sprint(got) != "[Dev Team]" {
+		t.Errorf("Groups tab = %v", got)
+	}
+	if m.sel != m.visible()[0].Ref {
+		t.Error("selection should move into the new tab")
+	}
+	if out := screen(m); !strings.Contains(out, "Dev Team") || strings.Contains(out, "MK Alice") {
+		t.Errorf("Groups tab shows the wrong chats:\n%s", out)
+	}
+	m = update(t, m, key("right"))
+	if out := screen(m); !strings.Contains(out, "(no chats here)") {
+		t.Errorf("empty Channels tab:\n%s", out)
+	}
+	m = update(t, m, key("right")) // wraps to All
+	if m.cat != catAll || len(m.visible()) != 3 {
+		t.Errorf("want All with 3 chats, got tab %d with %d", m.cat, len(m.visible()))
+	}
+
+	// "a" cycles the app filter through the connected apps and back.
+	m = update(t, m, key("a"))
+	if m.app != core.Mock || len(m.visible()) != 3 {
+		t.Errorf("app filter = %q", m.app)
+	}
+	m = update(t, m, key("a"))
+	if m.app != "" {
+		t.Errorf("app filter should cycle back to all, got %q", m.app)
+	}
+	for i, line := range strings.Split(screen(m), "\n") {
+		if w := ansi.StringWidth(line); w != 100 {
+			t.Fatalf("line %d is %d wide, want 100: %q", i, w, line)
+		}
 	}
 }

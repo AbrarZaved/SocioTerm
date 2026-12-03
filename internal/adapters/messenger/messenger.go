@@ -225,6 +225,14 @@ func (a *Adapter) name(id int64) string {
 
 func key(id int64) string { return strconv.FormatInt(id, 10) }
 
+// chatKind maps a stored chat kind to the UI's categories.
+func chatKind(kind string) core.ChatKind {
+	if strings.HasSuffix(kind, "group") {
+		return core.KindGroup
+	}
+	return core.KindPerson
+}
+
 func kindOf(t table.ThreadType) string {
 	switch t {
 	case table.ENCRYPTED_OVER_WA_ONE_TO_ONE:
@@ -343,6 +351,7 @@ func (a *Adapter) addMessage(ctx context.Context, thread int64, id string, sende
 	m := core.Message{
 		ID:       id,
 		Chat:     core.ChatRef{Platform: core.Messenger, ID: key(thread)},
+		ChatKind: chatKind(a.store.Kind(ctx, key(thread))),
 		Sender:   a.senderName(sender),
 		Text:     text,
 		Time:     time.UnixMilli(tsMs),
@@ -400,6 +409,7 @@ func (a *Adapter) Chats(ctx context.Context, limit int) ([]core.Chat, error) {
 		}
 		out = append(out, core.Chat{
 			Ref:      core.ChatRef{Platform: core.Messenger, ID: r.ID},
+			Kind:     chatKind(r.Kind),
 			Title:    name,
 			LastText: r.LastText,
 			LastTime: r.LastTime,

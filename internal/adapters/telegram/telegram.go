@@ -131,6 +131,7 @@ type Adapter struct {
 	selfID int64
 	peers  map[string]tg.InputPeerClass // chat key -> peer usable in API calls
 	names  map[string]string            // chat key -> display name
+	kinds  map[string]core.ChatKind     // chat key -> person, group or channel
 }
 
 // New creates a Telegram adapter. It needs a session made by Login.
@@ -139,6 +140,7 @@ func New(cfg Config) *Adapter {
 		cfg:   cfg,
 		peers: make(map[string]tg.InputPeerClass),
 		names: make(map[string]string),
+		kinds: make(map[string]core.ChatKind),
 	}
 }
 
@@ -255,6 +257,7 @@ func (a *Adapter) Chats(ctx context.Context, limit int) ([]core.Chat, error) {
 		}
 		c := core.Chat{
 			Ref:    core.ChatRef{Platform: core.Telegram, ID: key},
+			Kind:   a.kind(key),
 			Title:  a.name(key),
 			Unread: d.UnreadCount,
 		}
@@ -399,6 +402,23 @@ func (a *Adapter) name(key string) string {
 	return key
 }
 
+// kind says whether a chat is a person, a group or a channel. Supergroups
+// are channels to Telegram, so the cached channel flags decide.
+func (a *Adapter) kind(key string) core.ChatKind {
+	a.mu.RLock()
+	k, ok := a.kinds[key]
+	a.mu.RUnlock()
+	switch {
+	case ok:
+		return k
+	case strings.HasPrefix(key, "u"):
+		return core.KindPerson
+	case key == "":
+		return core.KindUnknown
+	}
+	return core.KindGroup
+}
+
 func (a *Adapter) rememberEntities(e tg.Entities) {
 	var users []tg.UserClass
 	for _, u := range e.Users {
@@ -425,6 +445,7 @@ func (a *Adapter) remember(users []tg.UserClass, chats []tg.ChatClass) {
 			continue
 		}
 		key := "u" + strconv.FormatInt(u.ID, 10)
+		a.kinds[key] = core.KindPerson
 		// "min" users carry no usable access hash; keep the one we have.
 		if _, have := a.peers[key]; !u.Min || !have {
 			a.peers[key] = &tg.InputPeerUser{UserID: u.ID, AccessHash: u.AccessHash}
@@ -448,12 +469,18 @@ func (a *Adapter) remember(users []tg.UserClass, chats []tg.ChatClass) {
 			key := "c" + strconv.FormatInt(c.ID, 10)
 			a.peers[key] = &tg.InputPeerChat{ChatID: c.ID}
 			a.names[key] = c.Title
+			a.kinds[key] = core.KindGroup
 		case *tg.Channel:
 			key := "ch" + strconv.FormatInt(c.ID, 10)
 			if _, have := a.peers[key]; !c.Min || !have {
 				a.peers[key] = &tg.InputPeerChannel{ChannelID: c.ID, AccessHash: c.AccessHash}
 			}
 			a.names[key] = c.Title
+			if c.Broadcast {
+				a.kinds[key] = core.KindChannel
+			} else {
+				a.kinds[key] = core.KindGroup
+			}
 		}
 	}
 }
@@ -472,6 +499,7 @@ func (a *Adapter) convert(raw tg.MessageClass) (core.Message, bool) {
 	m := core.Message{
 		ID:       strconv.Itoa(msg.ID),
 		Chat:     core.ChatRef{Platform: core.Telegram, ID: key},
+		ChatKind: a.kind(key),
 		Text:     msg.Message,
 		Time:     time.Unix(int64(msg.Date), 0),
 		Outgoing: msg.Out,

@@ -93,6 +93,7 @@ func (a *Adapter) onFBMessage(ctx context.Context, v *events.FBMessage) {
 	m := core.Message{
 		ID:       v.Info.ID,
 		Chat:     core.ChatRef{Platform: core.Messenger, ID: chat.User},
+		ChatKind: chatKind(kind),
 		Sender:   a.senderName(sender),
 		Text:     text,
 		Time:     v.Info.Timestamp,

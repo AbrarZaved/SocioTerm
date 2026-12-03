@@ -27,6 +27,8 @@
 - **Encrypted Messenger chats** work too (marked 🔒)
 - **Single binary**, no runtime dependencies, no C compiler needed (pure-Go SQLite)
 - Works on **Windows, macOS and Linux**
+- **Tabs** for All · People · Groups · Channels, and a filter to show one app at a time
+- **Desktop notifications** for messages from people (groups and channels stay quiet), bundled when many arrive at once
 - **Demo mode** (`--mock`) to try it without any account
 
 ## Platforms
@@ -99,6 +101,8 @@ Facebook has no login for third-party apps, so SocioTerm borrows the session of 
    You can also paste a whole `Cookie:` header or the JSON from a cookie-export extension.
 4. **Close the private window without logging out.** Logging out there would end SocioTerm's session too.
 
+You don't need to keep Facebook open in a browser afterwards: SocioTerm keeps its own copy of the session and talks to Facebook directly. The session ends only if it is logged out — from that browser, from Facebook's **Settings → Where you're logged in**, by changing your password, or by Facebook itself. SocioTerm then says so; run `socioterm login messenger` again.
+
 The first start registers SocioTerm as a device for your encrypted chats; that takes a few seconds.
 
 ### Chat
@@ -106,6 +110,7 @@ The first start registers SocioTerm as a device for your encrypted chats; that t
 ```sh
 socioterm            # opens every connected account
 socioterm status     # shows what is connected
+socioterm --no-notify  # no desktop notifications
 socioterm logout telegram|whatsapp|messenger
 ```
 
@@ -115,6 +120,8 @@ socioterm logout telegram|whatsapp|messenger
 |-----|--------|
 | `↑` `↓` / `j` `k` | Move in the chat list |
 | `Enter` | Open chat / send message |
+| `←` `→` / `h` `l`, `1`–`4` | Switch tab: All · People · Groups · Channels |
+| `a` | Show one app only; press again for the next app, then all |
 | `Tab`, `Esc` | Switch between chat list and message box |
 | `PgUp` `PgDn` | Scroll messages |
 | `Ctrl+R` | Reload chats |
@@ -179,7 +186,8 @@ internal/config/     settings and data folder
 - [ ] Read receipts and typing indicators
 - [ ] Send photos and files
 - [ ] Search across all chats
-- [ ] Desktop notifications
+- [x] Desktop notifications
+- [ ] Mute individual chats
 
 ## Contributing
 

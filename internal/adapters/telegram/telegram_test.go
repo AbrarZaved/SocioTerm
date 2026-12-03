@@ -18,7 +18,7 @@ func TestConvertAndRemember(t *testing.T) {
 		},
 		[]tg.ChatClass{
 			&tg.Chat{ID: 5, Title: "Family"},
-			&tg.Channel{ID: 7, AccessHash: 77, Title: "News"},
+			&tg.Channel{ID: 7, AccessHash: 77, Title: "News", Broadcast: true},
 		},
 	)
 
@@ -35,11 +35,11 @@ func TestConvertAndRemember(t *testing.T) {
 		want core.Message
 	}{
 		{"private incoming", &tg.Message{ID: 10, PeerID: &tg.PeerUser{UserID: 1}, Message: "hi", Date: 100},
-			core.Message{ID: "10", Chat: core.ChatRef{Platform: core.Telegram, ID: "u1"}, Sender: "Ada Lovelace", Text: "hi"}},
+			core.Message{ID: "10", Chat: core.ChatRef{Platform: core.Telegram, ID: "u1"}, ChatKind: core.KindPerson, Sender: "Ada Lovelace", Text: "hi"}},
 		{"group member", &tg.Message{ID: 11, PeerID: &tg.PeerChat{ChatID: 5}, FromID: &tg.PeerUser{UserID: 2}, Message: "yo"},
-			core.Message{ID: "11", Chat: core.ChatRef{Platform: core.Telegram, ID: "c5"}, Sender: "@bob", Text: "yo"}},
+			core.Message{ID: "11", Chat: core.ChatRef{Platform: core.Telegram, ID: "c5"}, ChatKind: core.KindGroup, Sender: "@bob", Text: "yo"}},
 		{"outgoing photo", &tg.Message{ID: 12, Out: true, PeerID: &tg.PeerChannel{ChannelID: 7}, Media: &tg.MessageMediaPhoto{}},
-			core.Message{ID: "12", Chat: core.ChatRef{Platform: core.Telegram, ID: "ch7"}, Sender: "You", Text: "[photo]", Outgoing: true}},
+			core.Message{ID: "12", Chat: core.ChatRef{Platform: core.Telegram, ID: "ch7"}, ChatKind: core.KindChannel, Sender: "You", Text: "[photo]", Outgoing: true}},
 	}
 	for _, c := range cases {
 		got, ok := a.convert(c.msg)
