@@ -26,6 +26,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/AbrarZaved/SocioTerm/internal/core"
+	"github.com/AbrarZaved/SocioTerm/internal/msgstore"
 )
 
 // Config says where the device keys and the message cache are kept.
@@ -40,7 +41,7 @@ func (c Config) HasSession() bool {
 	if st, err := os.Stat(c.SessionPath); err != nil || st.Size() == 0 {
 		return false
 	}
-	db, err := sql.Open("sqlite", sqliteDSN(c.SessionPath, "query_only(1)"))
+	db, err := sql.Open("sqlite", msgstore.DSN(c.SessionPath, "query_only(1)"))
 	if err != nil {
 		return false
 	}
@@ -56,7 +57,7 @@ func init() {
 }
 
 func openDevice(ctx context.Context, cfg Config) (*sqlstore.Container, *store.Device, error) {
-	c, err := sqlstore.New(ctx, "sqlite", sqliteDSN(cfg.SessionPath, "foreign_keys(1)"), waLog.Noop)
+	c, err := sqlstore.New(ctx, "sqlite", msgstore.DSN(cfg.SessionPath, "foreign_keys(1)"), waLog.Noop)
 	if err != nil {
 		return nil, nil, fmt.Errorf("whatsapp: open session: %w", err)
 	}
@@ -73,7 +74,7 @@ type Adapter struct {
 	cfg       Config
 	container *sqlstore.Container
 	client    *whatsmeow.Client
-	store     *Store
+	store     *msgstore.Store
 
 	emitMu  sync.RWMutex
 	emit    func(core.Event)
@@ -117,7 +118,7 @@ func (a *Adapter) Start(ctx context.Context, emit func(core.Event)) error {
 		container.Close()
 		return fmt.Errorf("whatsapp: %w (run: socioterm login whatsapp)", core.ErrNotLoggedIn)
 	}
-	st, err := OpenStore(a.cfg.MessagesPath)
+	st, err := msgstore.Open(a.cfg.MessagesPath, core.WhatsApp)
 	if err != nil {
 		container.Close()
 		return err
@@ -386,7 +387,7 @@ func (a *Adapter) Chats(ctx context.Context, limit int) ([]core.Chat, error) {
 	for _, r := range rows {
 		name := r.Name
 		if name == "" {
-			jid, _ := types.ParseJID(r.JID)
+			jid, _ := types.ParseJID(r.ID)
 			if jid.Server == types.GroupServer {
 				// Ask the server for a few unnamed groups per refresh.
 				if groupLookups < 10 {
@@ -401,10 +402,10 @@ func (a *Adapter) Chats(ctx context.Context, limit int) ([]core.Chat, error) {
 			} else {
 				name = a.userName(ctx, jid, "")
 			}
-			_ = a.store.SetChat(ctx, r.JID, name, -1)
+			_ = a.store.SetChat(ctx, r.ID, name, -1)
 		}
 		out = append(out, core.Chat{
-			Ref:      core.ChatRef{Platform: core.WhatsApp, ID: r.JID},
+			Ref:      core.ChatRef{Platform: core.WhatsApp, ID: r.ID},
 			Title:    name,
 			LastText: r.LastText,
 			LastTime: r.LastTime,

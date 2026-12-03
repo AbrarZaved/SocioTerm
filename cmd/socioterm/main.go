@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/AbrarZaved/SocioTerm/internal/adapters/messenger"
 	"github.com/AbrarZaved/SocioTerm/internal/adapters/mock"
 	"github.com/AbrarZaved/SocioTerm/internal/adapters/telegram"
 	"github.com/AbrarZaved/SocioTerm/internal/adapters/whatsapp"
@@ -26,7 +27,8 @@ Usage:
   socioterm [--mock]                       open the chat UI (--mock adds a demo platform)
   socioterm login telegram                 log in to Telegram with your phone number
   socioterm login whatsapp [--phone +N]    link WhatsApp by QR code (or pairing code with --phone)
-  socioterm logout <telegram|whatsapp>     log out and delete the saved session
+  socioterm login messenger                connect Messenger with your facebook.com cookies
+  socioterm logout <platform>              log out and delete the saved session
   socioterm status                         show which platforms are set up
 
 Global flags:
@@ -67,7 +69,7 @@ func run(args []string) error {
 	switch rest[0] {
 	case "login", "logout":
 		if len(rest) < 2 {
-			return fmt.Errorf("usage: socioterm %s <telegram|whatsapp>", rest[0])
+			return fmt.Errorf("usage: socioterm %s <telegram|whatsapp|messenger>", rest[0])
 		}
 		if err := cfg.EnsureSessionDir(); err != nil {
 			return err
@@ -89,8 +91,13 @@ func run(args []string) error {
 				return loginWhatsApp(ctx, cfg, *phone)
 			}
 			return logoutWhatsApp(ctx, cfg)
+		case "messenger", "facebook", "fb":
+			if login {
+				return loginMessenger(ctx, cfg)
+			}
+			return logoutMessenger(cfg)
 		}
-		return fmt.Errorf("%s is not supported yet (telegram, whatsapp)", rest[1])
+		return fmt.Errorf("%s is not supported (telegram, whatsapp, messenger)", rest[1])
 	case "status":
 		return status(cfg)
 	case "help":
@@ -117,6 +124,9 @@ func runUI(ctx context.Context, cfg config.Config, useMock bool) error {
 	if wc := whatsappConfig(cfg); wc.HasSession() {
 		adapters = append(adapters, whatsapp.New(wc))
 	}
+	if mc := messengerConfig(cfg); mc.HasSession() {
+		adapters = append(adapters, messenger.New(mc))
+	}
 	if useMock {
 		adapters = append(adapters, mock.New())
 	}
@@ -124,7 +134,8 @@ func runUI(ctx context.Context, cfg config.Config, useMock bool) error {
 		return errors.New("no platforms are set up yet.\n" +
 			"  Try the demo:        socioterm --mock\n" +
 			"  Connect Telegram:    socioterm login telegram\n" +
-			"  Connect WhatsApp:    socioterm login whatsapp")
+			"  Connect WhatsApp:    socioterm login whatsapp\n" +
+			"  Connect Messenger:   socioterm login messenger")
 	}
 	return tui.Run(ctx, core.NewHub(adapters...))
 }
@@ -210,7 +221,11 @@ func status(cfg config.Config) error {
 	} else {
 		fmt.Println("WhatsApp:  not linked      (socioterm login whatsapp)")
 	}
-	fmt.Println("Messenger: coming soon")
+	if messengerConfig(cfg).HasSession() {
+		fmt.Println("Messenger: logged in")
+	} else {
+		fmt.Println("Messenger: not logged in  (socioterm login messenger)")
+	}
 	return nil
 }
 

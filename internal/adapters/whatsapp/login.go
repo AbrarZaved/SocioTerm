@@ -13,6 +13,9 @@ import (
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
+
+	"github.com/AbrarZaved/SocioTerm/internal/core"
+	"github.com/AbrarZaved/SocioTerm/internal/msgstore"
 )
 
 // ErrAlreadyLoggedIn is returned by Login when a device is already linked.
@@ -30,7 +33,7 @@ func Login(ctx context.Context, cfg Config, phone string, out io.Writer) error {
 	if dev.ID != nil {
 		return ErrAlreadyLoggedIn
 	}
-	st, err := OpenStore(cfg.MessagesPath)
+	st, err := msgstore.Open(cfg.MessagesPath, core.WhatsApp)
 	if err != nil {
 		return err
 	}

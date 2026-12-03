@@ -1,4 +1,7 @@
-package whatsapp
+// Package msgstore keeps chats and messages on disk for platforms that have
+// no API to fetch the chat list or old messages on demand (WhatsApp), or
+// only part of it (Messenger's encrypted chats).
+package msgstore
 
 import (
 	"context"
@@ -11,15 +14,17 @@ import (
 	"github.com/AbrarZaved/SocioTerm/internal/core"
 )
 
-// Store keeps WhatsApp chats and messages on disk. WhatsApp has no API to
-// fetch the chat list or old messages, so everything SocioTerm shows comes
-// from the history sync sent at login plus messages received since.
-type Store struct{ db *sql.DB }
+// Store is one platform's chat and message cache.
+type Store struct {
+	db       *sql.DB
+	platform core.Platform
+}
 
 // ChatRow is one chat as stored.
 type ChatRow struct {
-	JID      string
+	ID       string
 	Name     string
+	Kind     string // platform-specific, e.g. "e2ee"
 	LastTime time.Time
 	LastText string
 	Unread   int
@@ -45,7 +50,14 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_chat_ts ON messages (chat, ts);
 `
 
-func sqliteDSN(path string, pragmas ...string) string {
+// migrations run in order; each must be safe to run on an up-to-date db.
+var migrations = []string{
+	`ALTER TABLE chats ADD COLUMN kind TEXT NOT NULL DEFAULT ''`,
+}
+
+// DSN builds a modernc SQLite connection string with busy_timeout and the
+// given extra pragmas, e.g. "foreign_keys(1)".
+func DSN(path string, pragmas ...string) string {
 	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=busy_timeout(10000)"
 	for _, p := range pragmas {
 		dsn += "&_pragma=" + p
@@ -53,9 +65,9 @@ func sqliteDSN(path string, pragmas ...string) string {
 	return dsn
 }
 
-// OpenStore opens (or creates) the message database at path.
-func OpenStore(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", sqliteDSN(path, "journal_mode(WAL)"))
+// Open opens (or creates) the database at path for one platform.
+func Open(path string, platform core.Platform) (*Store, error) {
+	db, err := sql.Open("sqlite", DSN(path, "journal_mode(WAL)"))
 	if err != nil {
 		return nil, err
 	}
@@ -64,20 +76,50 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	for _, m := range migrations {
+		// "duplicate column" means the migration already ran.
+		_, _ = db.Exec(m)
+	}
+	return &Store{db: db, platform: platform}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
 
 // SetChat creates or updates a chat. An empty name keeps the current one;
 // unread < 0 keeps the current unread count.
-func (s *Store) SetChat(ctx context.Context, jid, name string, unread int) error {
+func (s *Store) SetChat(ctx context.Context, id, name string, unread int) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO chats (jid, name, unread) VALUES (?, ?, max(?, 0))
 		ON CONFLICT (jid) DO UPDATE SET
 			name   = CASE WHEN excluded.name <> '' THEN excluded.name ELSE chats.name END,
 			unread = CASE WHEN ? >= 0 THEN excluded.unread ELSE chats.unread END`,
-		jid, name, unread, unread)
+		id, name, unread, unread)
+	return err
+}
+
+// SetKind records a platform-specific chat kind (e.g. "e2ee").
+func (s *Store) SetKind(ctx context.Context, id, kind string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO chats (jid, kind) VALUES (?, ?)
+		ON CONFLICT (jid) DO UPDATE SET kind = excluded.kind`, id, kind)
+	return err
+}
+
+// Kind returns a chat's kind, or "".
+func (s *Store) Kind(ctx context.Context, id string) string {
+	var kind string
+	_ = s.db.QueryRowContext(ctx, `SELECT kind FROM chats WHERE jid = ?`, id).Scan(&kind)
+	return kind
+}
+
+// SetPreview sets a chat's last-activity text and time if it is newer than
+// what is stored. It lets a chat show up before any message is stored.
+func (s *Store) SetPreview(ctx context.Context, id, text string, at time.Time) error {
+	ts := at.UnixMilli()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO chats (jid, last_ts, last_text) VALUES (?, ?, ?)
+		ON CONFLICT (jid) DO UPDATE SET last_ts = excluded.last_ts, last_text = excluded.last_text
+		WHERE excluded.last_ts >= chats.last_ts`, id, ts, text)
 	return err
 }
 
@@ -117,10 +159,10 @@ func (s *Store) AddMessage(ctx context.Context, m core.Message, countUnread bool
 	return true, tx.Commit()
 }
 
-// Chats returns chats that have messages, newest first.
+// Chats returns chats with some activity, newest first.
 func (s *Store) Chats(ctx context.Context, limit int) ([]ChatRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT jid, name, last_ts, last_text, unread FROM chats
+		SELECT jid, name, kind, last_ts, last_text, unread FROM chats
 		WHERE last_ts > 0 ORDER BY last_ts DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -130,7 +172,7 @@ func (s *Store) Chats(ctx context.Context, limit int) ([]ChatRow, error) {
 	for rows.Next() {
 		var r ChatRow
 		var ts int64
-		if err := rows.Scan(&r.JID, &r.Name, &ts, &r.LastText, &r.Unread); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Kind, &ts, &r.LastText, &r.Unread); err != nil {
 			return nil, err
 		}
 		r.LastTime = time.UnixMilli(ts)
@@ -140,24 +182,31 @@ func (s *Store) Chats(ctx context.Context, limit int) ([]ChatRow, error) {
 }
 
 // ChatName returns the stored name of a chat, or "".
-func (s *Store) ChatName(ctx context.Context, jid string) string {
+func (s *Store) ChatName(ctx context.Context, id string) string {
 	var name string
-	_ = s.db.QueryRowContext(ctx, `SELECT name FROM chats WHERE jid = ?`, jid).Scan(&name)
+	_ = s.db.QueryRowContext(ctx, `SELECT name FROM chats WHERE jid = ?`, id).Scan(&name)
 	return name
 }
 
+// Count returns how many messages a chat has stored.
+func (s *Store) Count(ctx context.Context, id string) int {
+	var n int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE chat = ?`, id).Scan(&n)
+	return n
+}
+
 // Messages returns the latest messages of a chat, oldest first.
-func (s *Store) Messages(ctx context.Context, jid string, limit int) ([]core.Message, error) {
+func (s *Store) Messages(ctx context.Context, id string, limit int) ([]core.Message, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, sender, text, ts, from_me FROM messages
-		WHERE chat = ? ORDER BY ts DESC, rowid DESC LIMIT ?`, jid, limit)
+		WHERE chat = ? ORDER BY ts DESC, rowid DESC LIMIT ?`, id, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []core.Message
 	for rows.Next() {
-		m := core.Message{Chat: core.ChatRef{Platform: core.WhatsApp, ID: jid}}
+		m := core.Message{Chat: core.ChatRef{Platform: s.platform, ID: id}}
 		var ts int64
 		if err := rows.Scan(&m.ID, &m.Sender, &m.Text, &ts, &m.Outgoing); err != nil {
 			return nil, err
@@ -172,7 +221,7 @@ func (s *Store) Messages(ctx context.Context, jid string, limit int) ([]core.Mes
 }
 
 // MarkRead clears a chat's unread counter.
-func (s *Store) MarkRead(ctx context.Context, jid string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE chats SET unread = 0 WHERE jid = ?`, jid)
+func (s *Store) MarkRead(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE chats SET unread = 0 WHERE jid = ?`, id)
 	return err
 }
